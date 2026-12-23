@@ -223,6 +223,26 @@
       .effect.off .check-row { color: var(--faint); }
 
       .reset-btn { width: 100%; min-height: 42px; }
+      .mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .mode-row .btn.active { background: var(--green); border-color: var(--green); color: #06130a; font-weight: 800; }
+      .caption-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+      .caption-row .btn { min-height: 38px; }
+      .drone-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .drone-actions .btn { padding: 8px 4px; min-height: 38px; }
+      .wide-btn { width: 100%; min-height: 38px; }
+      .show-ui-btn {
+        position: absolute; right: 12px; bottom: 12px; z-index: 5;
+        display: none; min-height: 40px; padding: 8px 14px;
+        border-radius: 20px; border: 1px solid var(--border);
+        background: rgba(16, 16, 24, .82); color: var(--text); font-weight: 600;
+      }
+      body.ui-hidden .sidebar, body.ui-hidden .header,
+      body.ui-hidden .export-bar, body.ui-hidden .footer,
+      body.ui-hidden .source-tag { display: none; }
+      body.ui-hidden .app { grid-template-columns: minmax(0, 1fr); height: 100dvh; }
+      body.ui-hidden .main { grid-template-rows: minmax(0, 1fr); }
+      body.ui-hidden .preview { height: 100%; }
+      body.ui-hidden .show-ui-btn { display: block; }
 
       /* ---------- main column ---------- */
       .main {
@@ -368,6 +388,56 @@
   <body>
     <div class="app">
       <aside class="sidebar" aria-label="Settings">
+        <!-- Drone Show -->
+        <section class="panel section" id="sec-drone">
+          <button class="section-head" type="button" aria-expanded="true">
+            <span>Drone Show</span><span class="arrow" aria-hidden="true">▾</span>
+          </button>
+          <div class="section-body">
+            <div class="mode-row" role="group" aria-label="Render mode">
+              <button class="btn active" type="button" id="modeAscii" aria-pressed="true">ASCII</button>
+              <button class="btn" type="button" id="modeDrone" aria-pressed="false">Drone</button>
+            </div>
+            <div class="ctl">
+              <div class="ctl-row"><label for="animStyle">Animation style</label></div>
+              <select id="animStyle">
+                <option value="fluid">Fluid Swarm</option>
+                <option value="typewriter">Typewriter Reveal</option>
+                <option value="shimmer">Shimmer</option>
+                <option value="wave">Wave Pulse</option>
+                <option value="matrix">Matrix Rain</option>
+                <option value="static">Static</option>
+              </select>
+            </div>
+            <div class="ctl">
+              <div class="ctl-row"><label for="palette">Color palette</label></div>
+              <select id="palette">
+                <option value="original">Original Color</option>
+                <option value="neon">Neon Cyber</option>
+                <option value="terminal">Terminal Green</option>
+                <option value="amber">Warm Amber</option>
+                <option value="mono">White Mono</option>
+              </select>
+            </div>
+            <div class="ctl">
+              <div class="ctl-row"><label for="detail">Detail (drone density)</label><span class="val" id="detail-val"></span></div>
+              <input type="range" id="detail" min="80" max="220" step="2" />
+            </div>
+            <div class="ctl">
+              <div class="ctl-row"><label for="captionInput">Glowing caption</label></div>
+              <div class="caption-row">
+                <input type="text" id="captionInput" placeholder="Your text" maxlength="28" spellcheck="false" autocomplete="off" />
+                <button class="btn" type="button" id="captionBtn">Set Text</button>
+              </div>
+            </div>
+            <div class="drone-actions">
+              <button class="btn" type="button" id="replayBtn">Replay</button>
+              <button class="btn" type="button" id="pauseBtn">Pause</button>
+            </div>
+            <button class="btn wide-btn" type="button" id="hideUiBtn">Hide UI (H)</button>
+          </div>
+        </section>
+
         <!-- Characters -->
         <section class="panel section" id="sec-characters">
           <button class="section-head" type="button" aria-expanded="true">
@@ -501,7 +571,7 @@
         <header class="header">
           <div>
             <h1 class="title">&gt; ascii_lab<span class="cursor">_</span></h1>
-            <p class="subtitle">ASCII art generator for photos and video</p>
+            <p class="subtitle">ASCII &amp; drone-show art generator for photos and video</p>
           </div>
           <div class="header-actions">
             <div class="action-row">
@@ -518,6 +588,7 @@
           <div class="source-tag" id="sourceTag"><span class="dot">●</span> demo</div>
           <div class="status-chip" id="statusChip" role="status" aria-live="polite"></div>
           <div class="drop-overlay">Drop photo or video here</div>
+          <button class="show-ui-btn" type="button" id="showUiBtn">Show controls (H)</button>
         </section>
 
         <section class="panel export-bar" aria-label="Export">
@@ -608,6 +679,50 @@
         };
       }
       var S = defaultSettings();
+
+      /* ---------------- drone show state ---------------- */
+      function defaultDrone() {
+        return {
+          mode: "ascii", style: "fluid", palette: "original",
+          detail: 160, caption: "", paused: false,
+          assemblyStart: 0, pauseAccum: 0, pausedAt: 0
+        };
+      }
+      var D = defaultDrone();
+      var ASSEMBLY_SECONDS = 3.4;
+      function droneEffT(t) {
+        return (D.paused ? D.pausedAt : t) - D.pauseAccum;
+      }
+      function replaySwarm(atT) {
+        var t = typeof atT === "number" ? atT : nowSec();
+        D.assemblyStart = droneEffT(t);
+      }
+      function gradientStops(stops, l) {
+        var x = clamp(l, 0, 1) * (stops.length - 1);
+        var i = Math.min(stops.length - 2, Math.floor(x));
+        var f = x - i, a = stops[i], b = stops[i + 1];
+        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+      }
+      // Returns [r,g,b] when a named palette is active, else null
+      // (null = fall through to the Color section settings).
+      function paletteRGB(l, r, g, b) {
+        switch (D.palette) {
+          case "neon": return gradientStops([[24, 8, 70], [120, 20, 200], [255, 60, 200], [60, 240, 255], [240, 255, 255]], Math.pow(l, 0.8));
+          case "terminal": return gradientStops([[2, 24, 8], [8, 90, 32], [40, 220, 95], [190, 255, 205]], Math.pow(l, 0.85));
+          case "amber": return gradientStops([[30, 14, 2], [130, 62, 8], [255, 166, 40], [255, 236, 190]], Math.pow(l, 0.85));
+          case "mono": { var v = 34 + 221 * Math.pow(l, 0.9); return [v, v, Math.min(255, v * 1.03)]; }
+          default: return null;
+        }
+      }
+      function captionColor() {
+        switch (D.palette) {
+          case "neon": return "#3cf0ff";
+          case "terminal": return "#50f06e";
+          case "amber": return "#ffb340";
+          case "mono": return "#ffffff";
+          default: return "#cfe8ff";
+        }
+      }
 
       var $ = function (id) { return document.getElementById(id); };
       var stage = $("stage"), stageCtx = stage.getContext("2d");
@@ -839,6 +954,7 @@
         source = { type: "demo", el: demoCanvas, w: 480, h: 600, name: "demo" };
         startTime = performance.now() - 350; // first glitch burst lands quickly
         setSourceTag();
+        replaySwarm();
       }
       function loadFile(file) {
         if (!file) return;
@@ -851,6 +967,7 @@
             objectUrl = url;
             source = { type: "image", el: img, w: img.naturalWidth, h: img.naturalHeight, name: file.name || "photo" };
             setSourceTag();
+            replaySwarm();
             showStatus("Photo loaded — tweak the controls or export it.");
           };
           img.onerror = function () { URL.revokeObjectURL(url); showStatus("Could not read that image file.", true); };
@@ -866,6 +983,7 @@
           videoEl.onloadedmetadata = function () {
             source = { type: "video", el: videoEl, w: videoEl.videoWidth, h: videoEl.videoHeight, name: file.name || "video" };
             setSourceTag();
+            replaySwarm();
             videoEl.play().catch(function () {});
             showStatus("Video loaded — it animates live in ASCII.");
           };
@@ -916,13 +1034,13 @@
         return { cols: cols, rows: rows, w: cols * CELL_W, h: rows * CELL_H };
       }
 
-      function sampleSource(cols, rows, t) {
+      function sampleSource(cols, rows, t, aspectOverride) {
         if (source.type === "demo") drawDemo(t);
         if (sampleCanvas.width !== cols || sampleCanvas.height !== rows) {
           sampleCanvas.width = cols; sampleCanvas.height = rows;
         }
         // centre-crop source to the grid's true aspect so nothing distorts
-        var targetAspect = (cols * CELL_W) / (rows * CELL_H);
+        var targetAspect = aspectOverride || (cols * CELL_W) / (rows * CELL_H);
         var srcAspect = source.w / source.h;
         var sw = source.w, sh = source.h, sx = 0, sy = 0;
         if (srcAspect > targetAspect) { sw = source.h * targetAspect; sx = (source.w - sw) / 2; }
@@ -1010,6 +1128,12 @@
         }
         ctx.globalAlpha = flickerAlpha;
 
+        // animation style (shared with Drone mode)
+        var styleT = droneEffT(t);
+        var asm = styleT - D.assemblyStart;
+        var revealCount = D.style === "typewriter"
+          ? clamp(asm / 2.4, 0, 1) * cols * rows : Infinity;
+
         var lines = new Array(rows);
         var boostF = 1 + S.boost;
         for (var ry = 0; ry < rows; ry++) {
@@ -1039,9 +1163,36 @@
             }
             line += chGlyph;
             if (chGlyph === " ") continue;
+            if (ry * cols + rx > revealCount) continue;
+
+            // per-cell animation-style offset / alpha
+            var styleOffX = 0, styleOffY = 0, styleAlpha = 1;
+            if (D.style === "fluid" && asm < 2.2) {
+              var fh = hash1(rx * 3.71 + ry * 17.37);
+              var fp = clamp((asm - fh * 0.55) / 1.15, 0, 1);
+              var fe = 1 - Math.pow(1 - fp, 3);
+              var fang = fh * Math.PI * 2;
+              styleOffX = Math.cos(fang) * (1 - fe) * 42 * scale;
+              styleOffY = Math.sin(fang) * (1 - fe) * 42 * scale - (1 - fe) * 14 * scale;
+              styleAlpha = 0.2 + 0.8 * fe;
+            } else if (D.style === "shimmer") {
+              styleAlpha = 0.74 + 0.26 * Math.sin(styleT * 3.2 + hash1(rx * 7.3 + ry * 3.1) * 40);
+            } else if (D.style === "wave") {
+              styleOffY = Math.sin(rx * 0.16 - styleT * 4.2 + ry * 0.06) * 3.2 * scale;
+              styleAlpha = 0.82 + 0.18 * Math.sin(rx * 0.16 - styleT * 4.2);
+            } else if (D.style === "matrix" && asm < 2.6) {
+              var mp = clamp((asm - hash1(rx * 9.13) * 1.0) / 0.9, 0, 1);
+              var me = 1 - Math.pow(1 - mp, 3);
+              styleOffY = -(1 - me) * 150 * scale;
+              styleAlpha = 0.25 + 0.75 * me;
+            }
 
             var cr, cg, cb, alpha;
-            if (isNoise) {
+            var pal = isNoise ? null : paletteRGB(l, r, g, bl2);
+            if (pal) {
+              cr = pal[0]; cg = pal[1]; cb = pal[2];
+              alpha = 0.30 + 0.70 * l;
+            } else if (isNoise) {
               var pick = rng();
               var nc = pick < 0.42 ? g1 : pick < 0.84 ? g2 : [255, 255, 255];
               cr = nc[0]; cg = nc[1]; cb = nc[2]; alpha = 0.95;
@@ -1065,15 +1216,16 @@
               alpha = 0.30 + 0.70 * Math.max(l, lum);
             }
 
-            var px = rx * cw + cellShift;
+            var px = rx * cw + cellShift + styleOffX;
+            var py2 = py + styleOffY;
             if (splitX !== 0 && l > 0.12) {
-              ctx.fillStyle = "rgba(" + g1[0] + "," + g1[1] + "," + g1[2] + ",0.75)";
-              ctx.fillText(chGlyph, px - splitX, py);
-              ctx.fillStyle = "rgba(" + g2[0] + "," + g2[1] + "," + g2[2] + ",0.75)";
-              ctx.fillText(chGlyph, px + splitX, py);
+              ctx.fillStyle = "rgba(" + g1[0] + "," + g1[1] + "," + g1[2] + "," + (0.75 * styleAlpha).toFixed(3) + ")";
+              ctx.fillText(chGlyph, px - splitX, py2);
+              ctx.fillStyle = "rgba(" + g2[0] + "," + g2[1] + "," + g2[2] + "," + (0.75 * styleAlpha).toFixed(3) + ")";
+              ctx.fillText(chGlyph, px + splitX, py2);
             }
-            ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + alpha.toFixed(3) + ")";
-            ctx.fillText(chGlyph, px, py);
+            ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + (alpha * styleAlpha).toFixed(3) + ")";
+            ctx.fillText(chGlyph, px, py2);
           }
           lines[ry] = line;
         }
@@ -1135,6 +1287,276 @@
         return lines.join("\n");
       }
 
+      /* ---------------- drone show renderer ---------------- */
+      function droneDims() {
+        var W = 920;
+        var ratio = clamp(source.h / Math.max(1, source.w), 0.52, 1.38);
+        var portraitH = Math.round(W * ratio);
+        var bottomH = 158;
+        return { w: W, h: portraitH + bottomH, portraitH: portraitH, bottomH: bottomH };
+      }
+      function getExportDims() {
+        return D.mode === "drone" ? droneDims() : getDims();
+      }
+
+      var particleCache = { key: "", list: [] };
+      function getParticles(cols, rows) {
+        var key = cols + "x" + rows;
+        if (particleCache.key === key) return particleCache.list;
+        var rng = mulberry32(987654 + cols * 131 + rows * 17);
+        var list = new Array(cols * rows);
+        var i = 0;
+        for (var ry = 0; ry < rows; ry++) {
+          for (var rx = 0; rx < cols; rx++, i++) {
+            list[i] = {
+              rx: rx, ry: ry,
+              x: (rx + 0.5) / cols, y: (ry + 0.5) / rows,
+              sx: rng() * 1.34 - 0.17, sy: rng() * 1.22 - 0.30,
+              delay: rng(), phase: rng() * Math.PI * 2,
+              jitter: 0.78 + rng() * 0.5, curve: rng() - 0.5
+            };
+          }
+        }
+        particleCache = { key: key, list: list };
+        return list;
+      }
+
+      // deterministic night-sky scenery
+      var skyStars = [], skyline = [], skyWindows = [];
+      (function buildScenery() {
+        var rng = mulberry32(424242);
+        for (var i = 0; i < 170; i++) {
+          skyStars.push({ x: rng(), y: rng() * 0.92, s: rng() < 0.14 ? 2.2 : 1.2, phase: rng() * 6.28 });
+        }
+        var x = -0.01;
+        while (x < 1.01) {
+          var bw = 0.035 + rng() * 0.055;
+          var bh = 24 + rng() * 56;
+          skyline.push({ x: x, w: bw, h: bh });
+          var wins = Math.floor(bw * 260 * (0.4 + rng() * 0.6));
+          for (var k = 0; k < wins; k++) {
+            skyWindows.push({
+              x: x + 0.006 + rng() * Math.max(0.004, bw - 0.012),
+              y: 6 + rng() * Math.max(6, bh - 12),
+              phase: rng() * 6.28, warm: rng() < 0.75
+            });
+          }
+          x += bw + 0.004 + rng() * 0.01;
+        }
+      })();
+
+      function drawFirework(ctx, scale, effT, offset, W, portraitPxH) {
+        var cycleLen = 4.6;
+        var tt = effT + offset;
+        var cycle = Math.floor(tt / cycleLen);
+        var phase = tt - cycle * cycleLen;
+        if (phase > 1.55 || cycle < 0) return;
+        var seedBase = cycle * 13.71 + offset * 101.3;
+        var cx = (0.14 + 0.72 * hash1(seedBase + 99)) * W;
+        var cy = (0.07 + 0.30 * hash1(seedBase + 3)) * portraitPxH;
+        var colors = [[255, 90, 180], [70, 230, 255], [255, 190, 70], [140, 255, 150]];
+        var col = colors[Math.floor(hash1(seedBase + 7) * colors.length) % colors.length];
+        var fade = 1 - phase / 1.55;
+        var spread = (1 - Math.pow(1 - clamp(phase / 1.1, 0, 1), 3));
+        ctx.globalCompositeOperation = "lighter";
+        for (var i = 0; i < 46; i++) {
+          var ang = hash1(seedBase + i * 3.17) * Math.PI * 2;
+          var dist = spread * (34 + hash1(seedBase + i * 7.91) * 86) * scale;
+          var px = cx + Math.cos(ang) * dist;
+          var py = cy + Math.sin(ang) * dist + phase * phase * 26 * scale;
+          var a = fade * (0.35 + 0.65 * hash1(seedBase + i * 5.3));
+          ctx.fillStyle = "rgba(" + col[0] + "," + col[1] + "," + col[2] + "," + a.toFixed(3) + ")";
+          var s = Math.max(1.4, 2.6 * scale * fade);
+          ctx.fillRect(px - s / 2, py - s / 2, s, s);
+        }
+        ctx.globalCompositeOperation = "source-over";
+      }
+
+      function renderDrone(ctx, scale, t) {
+        var dims = droneDims();
+        var W = dims.w * scale, H = dims.h * scale;
+        var effT = droneEffT(t);
+        var asm = effT - D.assemblyStart;
+
+        // night sky
+        var sky = ctx.createLinearGradient(0, 0, 0, H);
+        sky.addColorStop(0, "#050818");
+        sky.addColorStop(0.55, "#04060f");
+        sky.addColorStop(1, "#02030a");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, W, H);
+        for (var si = 0; si < skyStars.length; si++) {
+          var st = skyStars[si];
+          var tw = 0.30 + 0.55 * (0.5 + 0.5 * Math.sin(effT * 1.7 + st.phase));
+          ctx.fillStyle = "rgba(200,220,255," + (tw * 0.8).toFixed(3) + ")";
+          var ss = Math.max(1, st.s * scale);
+          ctx.fillRect(st.x * W, st.y * H, ss, ss);
+        }
+        drawFirework(ctx, scale, effT, 0, W, dims.portraitH * scale);
+        drawFirework(ctx, scale, effT, 2.35, W, dims.portraitH * scale);
+
+        // portrait geometry
+        var padX = 26 * scale, padTop = 22 * scale;
+        var pw = W - padX * 2;
+        var ph = (dims.portraitH - 34) * scale;
+        var cols = Math.round(D.detail);
+        var cell = pw / cols;
+        var rows = clamp(Math.round(ph / cell), 20, 330);
+        var data = sampleSource(cols, rows, t, pw / ph);
+        var particles = getParticles(cols, rows);
+        var light = hexToRgb(S.lightColor), shadow = hexToRgb(S.shadowColor);
+        var boostF = 1 + S.boost;
+        var revealCount = D.style === "typewriter"
+          ? clamp(asm / 2.6, 0, 1) * particles.length : Infinity;
+
+        ctx.globalCompositeOperation = "lighter";
+        for (var i = 0; i < particles.length; i++) {
+          if (i > revealCount) break;
+          var p = particles[i];
+          var idx = i * 4;
+          var r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          var lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          var l = clamp((lum - 0.5) * S.contrast + 0.5 + S.brightness, 0, 1);
+          if (S.invert) l = 1 - l;
+          if (l < 0.045) continue; // dark areas stay sky — hair reads as silhouette
+
+          var cr, cg, cb;
+          var pal = paletteRGB(l, r, g, b);
+          if (pal) { cr = pal[0]; cg = pal[1]; cb = pal[2]; }
+          else if (S.colorMode === "single") {
+            var m = 0.40 + 0.85 * l;
+            cr = Math.min(255, light[0] * m); cg = Math.min(255, light[1] * m); cb = Math.min(255, light[2] * m);
+          } else if (S.colorMode === "gradient") {
+            var gm = Math.pow(l, 0.85);
+            cr = shadow[0] + (light[0] - shadow[0]) * gm;
+            cg = shadow[1] + (light[1] - shadow[1]) * gm;
+            cb = shadow[2] + (light[2] - shadow[2]) * gm;
+          } else {
+            var gray = lum * 255;
+            cr = clamp(gray + (r - gray) * boostF, 0, 255);
+            cg = clamp(gray + (g - gray) * boostF, 0, 255);
+            cb = clamp(gray + (b - gray) * boostF, 0, 255);
+            cr = Math.min(255, cr * 1.10 + 8); cg = Math.min(255, cg * 1.10 + 8); cb = Math.min(255, cb * 1.10 + 8);
+          }
+          if (D.style === "matrix" && !pal) {
+            cr = cr * 0.5 + 30; cg = cg * 0.5 + 128; cb = cb * 0.5 + 55;
+          }
+
+          var homeX = padX + p.x * pw;
+          var homeY = padTop + p.y * ph;
+          var x = homeX, y = homeY, alphaMul = 1, sizeMul = 1;
+
+          if (D.style === "fluid") {
+            var fp = clamp((asm - p.delay * 1.15) / 2.1, 0, 1);
+            var fe = 1 - Math.pow(1 - fp, 3);
+            if (fe < 1) {
+              var startX = padX + p.sx * pw;
+              var startY = padTop + p.sy * ph;
+              x = startX + (homeX - startX) * fe + Math.sin(fe * Math.PI) * p.curve * 110 * scale;
+              y = startY + (homeY - startY) * fe + Math.sin(fe * Math.PI + p.phase) * 22 * scale;
+              alphaMul = 0.30 + 0.70 * fe;
+              sizeMul = 0.8 + 0.35 * fe;
+            } else {
+              x += Math.sin(effT * 0.9 + p.phase) * 0.8 * scale;
+              y += Math.cos(effT * 0.8 + p.phase * 1.3) * 0.8 * scale;
+              alphaMul = 0.88 + 0.12 * Math.sin(effT * 2.6 + p.phase * 7);
+            }
+          } else if (D.style === "typewriter") {
+            var recent = revealCount - i;
+            var settle = clamp(recent / (cols * 1.6), 0, 1);
+            y -= (1 - settle) * 12 * scale;
+            alphaMul = (0.25 + 0.75 * settle) * (0.92 + 0.08 * Math.sin(effT * 2.4 + p.phase * 6));
+          } else if (D.style === "shimmer") {
+            var sh = 0.5 + 0.5 * Math.sin(effT * 3.4 + p.phase * 9);
+            alphaMul = 0.55 + 0.45 * sh;
+            sizeMul = 0.88 + 0.30 * sh;
+          } else if (D.style === "wave") {
+            var wph = p.x * 9 - effT * 4.5 + p.y * 3;
+            y += Math.sin(wph) * 5.5 * scale;
+            x += Math.cos(wph) * 2.2 * scale;
+            alphaMul = 0.78 + 0.22 * Math.sin(wph);
+            sizeMul = 0.94 + 0.14 * Math.sin(wph);
+          } else if (D.style === "matrix") {
+            var mp = clamp((asm - hash1(p.rx * 9.13) * 0.9 - p.y * 0.55) / 1.15, 0, 1);
+            var me = 1 - Math.pow(1 - mp, 3);
+            if (me < 1) {
+              y = -30 * scale + (homeY + 30 * scale) * me;
+              x += Math.sin(effT * 6 + p.phase) * (1 - me) * 3 * scale;
+              alphaMul = 0.35 + 0.65 * me;
+            } else {
+              alphaMul = 0.90 + 0.10 * Math.sin(effT * 3 + p.phase * 8);
+            }
+          }
+
+          var alpha = clamp((0.30 + 0.70 * l) * alphaMul, 0, 1);
+          var radius = Math.max(0.7 * scale, cell * 0.35 * (0.55 + 0.72 * l) * p.jitter * sizeMul);
+          if (l > 0.72) {
+            ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + (alpha * 0.15).toFixed(3) + ")";
+            ctx.beginPath();
+            ctx.arc(x, y, radius * 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + alpha.toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = "source-over";
+
+        // horizon glow + skyline silhouette
+        var horizon = ctx.createLinearGradient(0, H - 130 * scale, 0, H);
+        horizon.addColorStop(0, "rgba(70,110,200,0)");
+        horizon.addColorStop(1, "rgba(70,110,200,0.16)");
+        ctx.fillStyle = horizon;
+        ctx.fillRect(0, H - 130 * scale, W, 130 * scale);
+        ctx.fillStyle = "#03050c";
+        for (var bi = 0; bi < skyline.length; bi++) {
+          var bd = skyline[bi];
+          ctx.fillRect(bd.x * W, H - bd.h * scale, bd.w * W, bd.h * scale);
+        }
+        for (var wi = 0; wi < skyWindows.length; wi++) {
+          var wn = skyWindows[wi];
+          var wa = 0.35 + 0.4 * (0.5 + 0.5 * Math.sin(effT * 0.9 + wn.phase));
+          ctx.fillStyle = wn.warm
+            ? "rgba(255,205,120," + wa.toFixed(3) + ")"
+            : "rgba(170,220,255," + wa.toFixed(3) + ")";
+          var ws = Math.max(1.2, 2.4 * scale);
+          ctx.fillRect(wn.x * W, H - wn.y * scale, ws, ws * 1.35);
+        }
+
+        // glowing caption above the skyline
+        if (D.caption) {
+          var cap = D.caption.toUpperCase();
+          var fontSize = 46 * scale;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          try { ctx.letterSpacing = Math.round(7 * scale) + "px"; } catch (e) {}
+          ctx.font = "800 " + fontSize + "px " + FONT;
+          var tw2 = ctx.measureText(cap).width;
+          if (tw2 > W * 0.9) {
+            fontSize = fontSize * (W * 0.9) / tw2;
+            ctx.font = "800 " + fontSize + "px " + FONT;
+          }
+          var capY = H - 108 * scale;
+          ctx.shadowColor = captionColor();
+          ctx.shadowBlur = 24 * scale;
+          ctx.fillStyle = captionColor();
+          ctx.fillText(cap, W / 2, capY);
+          ctx.fillStyle = "#ffffff";
+          ctx.shadowBlur = 12 * scale;
+          ctx.fillText(cap, W / 2, capY);
+          ctx.shadowBlur = 0;
+          try { ctx.letterSpacing = "0px"; } catch (e) {}
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+        }
+        return "";
+      }
+
+      function renderAny(ctx, scale, t) {
+        return D.mode === "drone" ? renderDrone(ctx, scale, t) : renderFrame(ctx, scale, t);
+      }
+
       /* ---------------- display loop ---------------- */
       var dpr = Math.min(1.6, window.devicePixelRatio || 1);
       var lastFrameAt = 0, frameCost = 10;
@@ -1144,11 +1566,11 @@
         var minGap = frameCost > 30 ? 66 : 33; // adapt: ~30fps, drop to ~15 if slow
         if (ts - lastFrameAt < minGap) return;
         lastFrameAt = ts;
-        var dims = getDims();
+        var dims = getExportDims();
         var bw = Math.round(dims.w * dpr), bh = Math.round(dims.h * dpr);
         if (stage.width !== bw || stage.height !== bh) { stage.width = bw; stage.height = bh; }
         var t0 = performance.now();
-        lastText = renderFrame(stageCtx, dpr, nowSec());
+        lastText = renderAny(stageCtx, dpr, nowSec());
         frameCost = frameCost * 0.85 + (performance.now() - t0) * 0.15;
       }
 
@@ -1249,7 +1671,7 @@
         $(key).addEventListener("input", function (ev) {
           S[key] = ev.target.value;
           $(key + "-hex").textContent = S[key];
-          if (key === "bgColor") preview.style.background = S.bgColor;
+          if (key === "bgColor" && D.mode !== "drone") preview.style.background = S.bgColor;
         });
       });
 
@@ -1281,8 +1703,94 @@
 
       $("resetBtn").addEventListener("click", function () {
         S = defaultSettings();
+        D = defaultDrone();
+        document.body.classList.remove("ui-hidden");
         syncUI();
+        syncDroneUI();
+        replaySwarm();
         showStatus("Settings reset to defaults.");
+      });
+
+      /* ---------------- drone show controls ---------------- */
+      function syncDroneUI() {
+        $("modeAscii").classList.toggle("active", D.mode === "ascii");
+        $("modeDrone").classList.toggle("active", D.mode === "drone");
+        $("modeAscii").setAttribute("aria-pressed", D.mode === "ascii" ? "true" : "false");
+        $("modeDrone").setAttribute("aria-pressed", D.mode === "drone" ? "true" : "false");
+        $("animStyle").value = D.style;
+        $("palette").value = D.palette;
+        $("detail").value = D.detail;
+        $("detail-val").textContent = Math.round(D.detail);
+        $("captionInput").value = D.caption;
+        $("pauseBtn").textContent = D.paused ? "Resume" : "Pause";
+        preview.style.background = D.mode === "drone" ? "#04060f" : S.bgColor;
+      }
+      function setMode(mode) {
+        if (D.mode === mode) { if (mode === "drone") replaySwarm(); return; }
+        D.mode = mode;
+        syncDroneUI();
+        replaySwarm();
+        showStatus(mode === "drone"
+          ? "Drone mode — watch the swarm form the portrait."
+          : "ASCII mode.");
+      }
+      function setPaused(paused) {
+        if (paused === D.paused) { syncDroneUI(); return; }
+        if (paused) {
+          D.pausedAt = nowSec();
+          D.paused = true;
+        } else {
+          D.pauseAccum += nowSec() - D.pausedAt;
+          D.paused = false;
+        }
+        syncDroneUI();
+      }
+      $("modeAscii").addEventListener("click", function () { setMode("ascii"); });
+      $("modeDrone").addEventListener("click", function () { setMode("drone"); });
+      $("animStyle").addEventListener("change", function (ev) {
+        D.style = ev.target.value;
+        replaySwarm();
+        showStatus("Animation style: " + ev.target.options[ev.target.selectedIndex].text);
+      });
+      $("palette").addEventListener("change", function (ev) {
+        D.palette = ev.target.value;
+        showStatus("Palette: " + ev.target.options[ev.target.selectedIndex].text);
+      });
+      $("detail").addEventListener("input", function (ev) {
+        D.detail = parseFloat(ev.target.value);
+        $("detail-val").textContent = Math.round(D.detail);
+      });
+      function applyCaption() {
+        D.caption = $("captionInput").value.trim().slice(0, 28);
+        $("captionInput").value = D.caption;
+        showStatus(D.caption ? "Caption set: " + D.caption.toUpperCase() : "Caption cleared.");
+        if (D.caption && D.mode !== "drone") setMode("drone");
+      }
+      $("captionBtn").addEventListener("click", applyCaption);
+      $("captionInput").addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); applyCaption(); }
+      });
+      $("replayBtn").addEventListener("click", function () {
+        if (D.paused) setPaused(false);
+        replaySwarm();
+        showStatus("Replaying the swarm assembly.");
+      });
+      $("pauseBtn").addEventListener("click", function () {
+        setPaused(!D.paused);
+        showStatus(D.paused ? "Animation paused." : "Animation resumed.");
+      });
+      function toggleUi() {
+        var hidden = document.body.classList.toggle("ui-hidden");
+        showStatus(hidden ? "UI hidden — press H to bring it back." : "Controls shown.");
+      }
+      $("hideUiBtn").addEventListener("click", toggleUi);
+      $("showUiBtn").addEventListener("click", toggleUi);
+      window.addEventListener("keydown", function (ev) {
+        if (ev.key !== "h" && ev.key !== "H") return;
+        var tag = ev.target && ev.target.tagName;
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        ev.preventDefault();
+        toggleUi();
       });
 
       /* ---------------- header actions ---------------- */
@@ -1310,6 +1818,7 @@
             videoEl.onloadedmetadata = function () {
               source = { type: "webcam", el: videoEl, w: videoEl.videoWidth || 640, h: videoEl.videoHeight || 480, name: "webcam" };
               setSourceTag();
+              replaySwarm();
               videoEl.play().catch(function () {});
             };
             $("webcamBtn").textContent = "Stop webcam";
@@ -1358,7 +1867,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
       }
       function exportCanvas(scale) {
-        var dims = getDims();
+        var dims = getExportDims();
         var cv = document.createElement("canvas");
         cv.width = Math.round(dims.w * scale);
         cv.height = Math.round(dims.h * scale);
@@ -1366,21 +1875,30 @@
       }
       function qualityScale() { return parseFloat($("quality").value); }
 
+      function asciiText() {
+        var dims = getDims();
+        var cv = document.createElement("canvas");
+        cv.width = dims.w; cv.height = dims.h;
+        return renderFrame(cv.getContext("2d"), 1, nowSec());
+      }
       $("pngBtn").addEventListener("click", function () {
         var scale = qualityScale();
         var cv = exportCanvas(scale);
-        renderFrame(cv.getContext("2d"), scale, nowSec());
+        renderAny(cv.getContext("2d"), scale, nowSec());
         cv.toBlob(function (blob) {
-          if (blob) { downloadBlob(blob, "ascii-lab.png"); showStatus("PNG downloaded."); }
+          if (blob) {
+            downloadBlob(blob, D.mode === "drone" ? "ascii-lab-drone.png" : "ascii-lab.png");
+            showStatus(D.mode === "drone" ? "Drone scene PNG downloaded." : "PNG downloaded.");
+          }
         }, "image/png");
       });
       $("txtBtn").addEventListener("click", function () {
-        var text = renderFrame(exportCanvas(1).getContext("2d"), 1, nowSec());
+        var text = asciiText();
         downloadBlob(new Blob([text], { type: "text/plain" }), "ascii-lab.txt");
         showStatus("TXT downloaded.");
       });
       $("copyBtn").addEventListener("click", function () {
-        var text = lastText || renderFrame(exportCanvas(1).getContext("2d"), 1, nowSec());
+        var text = lastText || asciiText();
         function done() { showStatus("ASCII text copied to clipboard."); }
         function fallback() {
           var ta = document.createElement("textarea");
@@ -1407,7 +1925,7 @@
       $("mp4Btn").addEventListener("click", function () {
         var fps = parseInt($("fps").value, 10);
         var loops = parseInt($("loops").value, 10);
-        var duration = loops * LOOP_SECONDS;
+        var duration = D.mode === "drone" ? ASSEMBLY_SECONDS + 0.9 + loops * 0.7 : loops * LOOP_SECONDS;
         if (typeof MediaRecorder === "undefined" || !HTMLCanvasElement.prototype.captureStream) {
           showStatus("This browser cannot record video from a canvas. Try GIF or PNG instead.", true, true);
           return;
@@ -1452,16 +1970,17 @@
         };
         setExportBusy(true, "Recording " + (isMp4 ? "MP4" : "video") + "… keep this tab in front.");
         var tStart = nowSec();
+        if (D.mode === "drone") { setPaused(false); replaySwarm(tStart); }
         var wallStart = performance.now();
         recorder.start(200);
         (function recordLoop() {
           var elapsed = (performance.now() - wallStart) / 1000;
           if (elapsed >= duration) { recorder.stop(); return; }
-          renderFrame(ctx, scale, tStart + elapsed);
+          renderAny(ctx, scale, tStart + elapsed);
           // mirror to the visible stage so the user sees what is recording
-          var dims = getDims();
+          var dims = getExportDims();
           if (stage.width !== Math.round(dims.w * dpr)) { stage.width = Math.round(dims.w * dpr); stage.height = Math.round(dims.h * dpr); }
-          lastText = renderFrame(stageCtx, dpr, tStart + elapsed);
+          lastText = renderAny(stageCtx, dpr, tStart + elapsed);
           $("mp4Btn").textContent = "Recording " + Math.ceil(duration - elapsed) + "s…";
           requestAnimationFrame(recordLoop);
         })();
@@ -1563,7 +2082,7 @@
       $("gifBtn").addEventListener("click", function () {
         var fps = parseInt($("fps").value, 10);
         var loops = parseInt($("loops").value, 10);
-        var dims = getDims();
+        var dims = getExportDims();
         var targetW = 400;
         var scale = targetW / dims.w;
         var cv = document.createElement("canvas");
@@ -1571,7 +2090,8 @@
         cv.height = Math.round(dims.h * scale);
         var ctx = cv.getContext("2d", { willReadFrequently: true });
 
-        var totalFrames = Math.round(fps * LOOP_SECONDS * loops);
+        var gifSeconds = D.mode === "drone" ? ASSEMBLY_SECONDS + 0.9 + loops * 0.7 : LOOP_SECONDS * loops;
+        var totalFrames = Math.round(fps * gifSeconds);
         var maxFrames = 160;
         var step = 1;
         if (totalFrames > maxFrames) step = Math.ceil(totalFrames / maxFrames);
@@ -1579,6 +2099,7 @@
         var delayCs = Math.max(2, Math.round((100 / fps) * step));
         var realtime = source.type === "video" || source.type === "webcam";
         var t0 = nowSec();
+        if (D.mode === "drone") { setPaused(false); replaySwarm(t0); }
         var frames = [];
         var i = 0;
 
@@ -1601,9 +2122,9 @@
             return;
           }
           var t = t0 + (i * step) / fps;
-          renderFrame(ctx, scale, realtime ? nowSec() : t);
+          renderAny(ctx, scale, realtime ? nowSec() : t);
           // mirror progress on the visible stage
-          lastText = renderFrame(stageCtx, dpr, realtime ? nowSec() : t);
+          lastText = renderAny(stageCtx, dpr, realtime ? nowSec() : t);
           frames.push(quantize(ctx.getImageData(0, 0, cv.width, cv.height)));
           i++;
           $("gifBtn").textContent = "GIF " + Math.round((i / frameCount) * 100) + "%";
@@ -1616,6 +2137,7 @@
 
       /* ---------------- init ---------------- */
       syncUI();
+      syncDroneUI();
       useDemo();
       if (document.fonts && document.fonts.load) {
         document.fonts.load('600 12px "JetBrains Mono"').catch(function () {});
@@ -1625,7 +2147,11 @@
       // small handle for verification / tinkering in devtools
       window.__asciiLab = {
         settings: function () { return S; },
+        drone: function () { return D; },
+        setMode: setMode,
         renderFrame: renderFrame,
+        renderDrone: renderDrone,
+        renderAny: renderAny,
         encodeGIF: encodeGIF,
         quantize: quantize,
         getDims: getDims,

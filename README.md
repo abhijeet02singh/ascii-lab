@@ -15,8 +15,15 @@ Nothing is uploaded — everything runs client-side.
   8 effects (line shift, color split, noise characters, scanline, wave,
   broken blocks, flicker, matrix rain) each with its own strength slider,
   vertical area band, glitch colors, noise characters, random seed
+- **Drone Show** — switch between ASCII and a glowing drone-dot swarm that
+  flies in and assembles into the portrait over a night sky with stars,
+  fireworks and a city skyline; animation styles (Fluid Swarm, Typewriter
+  Reveal, Shimmer, Wave Pulse, Matrix Rain, Static), color palettes
+  (Original, Neon Cyber, Terminal Green, Warm Amber, White Mono), a glowing
+  caption, detail slider, Replay/Pause and Hide UI (H key)
 - **Export** — MP4, GIF, PNG, TXT and copy-to-clipboard, with FPS / quality /
-  loops options
+  loops options; in Drone mode PNG saves the composed scene and MP4/GIF
+  record the swarm animation
 
 ## Run it
 
