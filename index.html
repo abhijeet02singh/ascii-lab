@@ -1380,14 +1380,19 @@
       }
 
       /* ---- cursor repulsion: moving over the portrait pushes drones
-         away into a dark circular void with a dense dotted rim; each
-         particle is spring-bound to its home spot, so the portrait
-         heals itself once the cursor passes, stops, or leaves. ---- */
+         away into a small dark circular void (about 90px across on
+         screen, roughly a fifth of the portrait width) ringed by
+         radial streaks of compressed dots; each particle is
+         spring-bound to its home spot, so the portrait heals itself
+         once the cursor passes, stops, or leaves. ---- */
       var pointer = {
         active: false, x: -9999, y: -9999, vx: 0, vy: 0,
         strength: 0, lastMoveAt: 0, lastX: 0, lastY: 0, lastT: 0
       };
-      var pointerRadius = 125; // logical px, refreshed per frame from geometry
+      // influence radius in logical px (void radius is 0.625 of this);
+      // both refreshed per frame from the on-screen geometry
+      var pointerRadius = 136;
+      var pointerVoidRadius = 85;
       var lastPhysicsAt = 0;
 
       function clearDisplacement() {
@@ -1404,23 +1409,29 @@
       function stepPointerPhysics(particles, geom, dt) {
         if (dt <= 0) return;
         var now = performance.now();
-        var speed = Math.hypot(pointer.vx, pointer.vy);
         var idle = (now - pointer.lastMoveAt) / 1000;
-        // parked cursor lets go after a moment so the portrait heals
+        // parked cursor lets go after a moment so the portrait heals;
+        // strength never exceeds 1, so a fast cursor cannot balloon
+        // the void beyond its reference size
         var fade = pointer.active ? clamp(1 - (idle - 1.4) / 0.9, 0, 1) : 0;
-        var target = fade * (1 + clamp(speed / 1100, 0, 0.75));
-        pointer.strength += (target - pointer.strength) * Math.min(1, dt * 9);
+        pointer.strength += (fade - pointer.strength) * Math.min(1, dt * 9);
         if (pointer.strength < 0.003) pointer.strength = 0;
         var decay = Math.exp(-dt * 5);
         pointer.vx *= decay; pointer.vy *= decay;
 
-        var R = pointerRadius * (1 + clamp(speed / 2600, 0, 0.22));
+        var R = pointerRadius;
         var R2 = R * R;
         var strength = pointer.strength;
         var swirlDir = pointer.vx >= 0 ? 1 : -1;
+        var wakeVx = clamp(pointer.vx, -900, 900);
+        var wakeVy = clamp(pointer.vy, -900, 900);
         var steps = Math.max(1, Math.ceil(dt / (1 / 120)));
         var h = dt / steps;
-        var K_SPRING = 60, C_DAMP = 10, K_REPEL = 250;
+        // K_REPEL / K_SPRING sets the equilibrium mapping: home
+        // distance d settles near 0.625R + 0.35d, so the dark void
+        // radius is 0.625R and the displaced dots spread through a
+        // streaky annulus instead of piling into a thin solid ring
+        var K_SPRING = 60, C_DAMP = 11, K_REPEL = 100;
 
         for (var s = 0; s < steps; s++) {
           for (var i = 0; i < particles.length; i++) {
@@ -1442,29 +1453,31 @@
               if (dist > 0.6) { ux = qx / dist; uy = qy / dist; }
               else { ux = Math.cos(p.phase); uy = Math.sin(p.phase); dist = 0.6; }
               var depth = 1 - dist / R; // 1 at centre, 0 at rim
-              // push out toward the rim: inner particles travel furthest,
-              // so they pile up into the dense ring around the void
-              var repel = K_REPEL * (R - dist) * strength;
+              // push out toward the rim, weighted toward the centre
+              // so compression concentrates at the void's edge: the
+              // inner dots form radial streaks around the clearing
+              // while features further out only bend gently around it
+              var repel = K_REPEL * (R - dist) * (0.55 + 1.2 * depth) * strength;
               ax += ux * repel;
               ay += uy * repel;
-              // tangential swirl, strongest mid-radius
-              var swirl = 1500 * Math.sin(Math.PI * (dist / R)) * strength * swirlDir;
+              // subtle tangential swirl, strongest mid-radius
+              var swirl = 320 * Math.sin(Math.PI * (dist / R)) * strength * swirlDir;
               ax += -uy * swirl;
               ay += ux * swirl;
-              // wake: fast cursor drags nearby drones along with it
-              var wake = depth * depth * 2.4 * strength;
-              ax += pointer.vx * wake;
-              ay += pointer.vy * wake;
+              // wake: a fast cursor drags nearby drones slightly
+              var wake = depth * depth * 0.55 * strength;
+              ax += wakeVx * wake;
+              ay += wakeVy * wake;
             }
 
             p.vx += ax * h;
             p.vy += ay * h;
             var vMag = Math.hypot(p.vx, p.vy);
-            if (vMag > 1500) { p.vx *= 1500 / vMag; p.vy *= 1500 / vMag; }
+            if (vMag > 900) { p.vx *= 900 / vMag; p.vy *= 900 / vMag; }
             p.dx += p.vx * h;
             p.dy += p.vy * h;
             var dMag = Math.hypot(p.dx, p.dy);
-            var maxD = R * 1.7;
+            var maxD = R;
             if (dMag > maxD) { p.dx *= maxD / dMag; p.dy *= maxD / dMag; }
             // settle exactly home so idle frames cost nothing
             if (strength === 0 && dMag < 0.05 && vMag < 2) {
@@ -1507,8 +1520,15 @@
         var data = sampleSource(cols, rows, t, pw / ph);
         var particles = getParticles(cols, rows);
         // cursor physics runs on real time (not effT) so it still works
-        // while the show is paused; exports render clean, without the void
-        pointerRadius = clamp(pw / scale * 0.145, 82, 150);
+        // while the show is paused; exports render clean, without the void.
+        // Size the void in screen px: ~45px radius (90px across, about
+        // a fifth of the portrait width at desktop size), shrinking
+        // proportionally on narrow screens so the face stays readable.
+        var displayScale = stage.clientWidth ? stage.clientWidth / dims.w : 0.5;
+        var portraitCssW = (pw / scale) * displayScale;
+        var voidCssR = clamp(portraitCssW * 0.102, 26, 48);
+        pointerVoidRadius = voidCssR / displayScale;
+        pointerRadius = pointerVoidRadius / 0.625;
         if (interactive) {
           var nowMs = performance.now();
           var pdt = lastPhysicsAt ? clamp((nowMs - lastPhysicsAt) / 1000, 0, 0.05) : 0;
@@ -1558,7 +1578,7 @@
 
           var homeX = padX + p.x * pw;
           var homeY = padTop + p.y * ph;
-          var x = homeX, y = homeY, alphaMul = 1, sizeMul = 1;
+          var x = homeX, y = homeY, alphaMul = 1, sizeMul = 1, glowMul = 1;
 
           if (D.style === "fluid") {
             var fp = clamp((asm - p.delay * 1.15) / 2.1, 0, 1);
@@ -1605,16 +1625,20 @@
           if (interactive && (p.dx !== 0 || p.dy !== 0)) {
             x += p.dx * scale;
             y += p.dy * scale;
-            // drones squeezed into the rim glow a touch bigger/brighter
-            var rim = clamp(Math.hypot(p.dx, p.dy) / (pointerRadius * 0.6), 0, 1);
-            sizeMul *= 1 + 0.30 * rim;
-            alphaMul *= 1 + 0.22 * rim;
+            // displaced dots are compressed together around the void,
+            // so draw them a touch smaller/dimmer with almost no halo:
+            // the rim stays a dotted, spiky streak pattern instead of
+            // saturating into a thick solid white ring
+            var rim = clamp(Math.hypot(p.dx, p.dy) / pointerVoidRadius, 0, 1);
+            sizeMul *= 1 - 0.10 * rim;
+            alphaMul *= 1 - 0.16 * rim;
+            glowMul = 1 - 0.78 * rim;
           }
 
           var alpha = clamp((0.30 + 0.70 * l) * alphaMul, 0, 1);
           var radius = Math.max(0.7 * scale, cell * 0.35 * (0.55 + 0.72 * l) * p.jitter * sizeMul);
-          if (l > 0.72) {
-            ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + (alpha * 0.15).toFixed(3) + ")";
+          if (l > 0.72 && glowMul > 0.05) {
+            ctx.fillStyle = "rgba(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + "," + (alpha * 0.15 * glowMul).toFixed(3) + ")";
             ctx.beginPath();
             ctx.arc(x, y, radius * 2.5, 0, Math.PI * 2);
             ctx.fill();
