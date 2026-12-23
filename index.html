@@ -293,6 +293,12 @@
         width: auto;
         height: auto;
       }
+      /* drone mode: cursor / finger scatters the swarm, so the canvas
+         owns the gesture instead of scrolling the page */
+      .preview.drone-live canvas {
+        touch-action: none;
+        cursor: crosshair;
+      }
       .source-tag {
         position: absolute;
         top: 10px; left: 12px;
@@ -584,7 +590,7 @@
         </header>
 
         <section class="preview" id="preview" aria-label="ASCII preview">
-          <canvas id="stage" aria-label="Live ASCII art preview"></canvas>
+          <canvas id="stage" role="img" aria-label="Live ASCII art preview"></canvas>
           <div class="source-tag" id="sourceTag"><span class="dot">●</span> demo</div>
           <div class="status-chip" id="statusChip" role="status" aria-live="polite"></div>
           <div class="drop-overlay">Drop photo or video here</div>
@@ -1313,7 +1319,8 @@
               x: (rx + 0.5) / cols, y: (ry + 0.5) / rows,
               sx: rng() * 1.34 - 0.17, sy: rng() * 1.22 - 0.30,
               delay: rng(), phase: rng() * Math.PI * 2,
-              jitter: 0.78 + rng() * 0.5, curve: rng() - 0.5
+              jitter: 0.78 + rng() * 0.5, curve: rng() - 0.5,
+              dx: 0, dy: 0, vx: 0, vy: 0 // cursor-repulsion displacement (logical px)
             };
           }
         }
@@ -1372,7 +1379,102 @@
         ctx.globalCompositeOperation = "source-over";
       }
 
-      function renderDrone(ctx, scale, t) {
+      /* ---- cursor repulsion: moving over the portrait pushes drones
+         away into a dark circular void with a dense dotted rim; each
+         particle is spring-bound to its home spot, so the portrait
+         heals itself once the cursor passes, stops, or leaves. ---- */
+      var pointer = {
+        active: false, x: -9999, y: -9999, vx: 0, vy: 0,
+        strength: 0, lastMoveAt: 0, lastX: 0, lastY: 0, lastT: 0
+      };
+      var pointerRadius = 125; // logical px, refreshed per frame from geometry
+      var lastPhysicsAt = 0;
+
+      function clearDisplacement() {
+        var list = particleCache.list;
+        for (var i = 0; i < list.length; i++) {
+          list[i].dx = 0; list[i].dy = 0; list[i].vx = 0; list[i].vy = 0;
+        }
+        pointer.active = false;
+        pointer.strength = 0;
+        pointer.vx = 0; pointer.vy = 0;
+      }
+
+      // geom: portrait rect in logical px {x, y, w, h}
+      function stepPointerPhysics(particles, geom, dt) {
+        if (dt <= 0) return;
+        var now = performance.now();
+        var speed = Math.hypot(pointer.vx, pointer.vy);
+        var idle = (now - pointer.lastMoveAt) / 1000;
+        // parked cursor lets go after a moment so the portrait heals
+        var fade = pointer.active ? clamp(1 - (idle - 1.4) / 0.9, 0, 1) : 0;
+        var target = fade * (1 + clamp(speed / 1100, 0, 0.75));
+        pointer.strength += (target - pointer.strength) * Math.min(1, dt * 9);
+        if (pointer.strength < 0.003) pointer.strength = 0;
+        var decay = Math.exp(-dt * 5);
+        pointer.vx *= decay; pointer.vy *= decay;
+
+        var R = pointerRadius * (1 + clamp(speed / 2600, 0, 0.22));
+        var R2 = R * R;
+        var strength = pointer.strength;
+        var swirlDir = pointer.vx >= 0 ? 1 : -1;
+        var steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+        var h = dt / steps;
+        var K_SPRING = 60, C_DAMP = 10, K_REPEL = 250;
+
+        for (var s = 0; s < steps; s++) {
+          for (var i = 0; i < particles.length; i++) {
+            var p = particles[i];
+            var homeX = geom.x + p.x * geom.w;
+            var homeY = geom.y + p.y * geom.h;
+            var qx = homeX + p.dx - pointer.x;
+            var qy = homeY + p.dy - pointer.y;
+            var dist2 = qx * qx + qy * qy;
+            var displaced = p.dx !== 0 || p.dy !== 0 || p.vx !== 0 || p.vy !== 0;
+            if (!displaced && (strength === 0 || dist2 >= R2)) continue;
+
+            var ax = -K_SPRING * p.dx - C_DAMP * p.vx;
+            var ay = -K_SPRING * p.dy - C_DAMP * p.vy;
+
+            if (strength > 0 && dist2 < R2) {
+              var dist = Math.sqrt(dist2);
+              var ux, uy;
+              if (dist > 0.6) { ux = qx / dist; uy = qy / dist; }
+              else { ux = Math.cos(p.phase); uy = Math.sin(p.phase); dist = 0.6; }
+              var depth = 1 - dist / R; // 1 at centre, 0 at rim
+              // push out toward the rim: inner particles travel furthest,
+              // so they pile up into the dense ring around the void
+              var repel = K_REPEL * (R - dist) * strength;
+              ax += ux * repel;
+              ay += uy * repel;
+              // tangential swirl, strongest mid-radius
+              var swirl = 1500 * Math.sin(Math.PI * (dist / R)) * strength * swirlDir;
+              ax += -uy * swirl;
+              ay += ux * swirl;
+              // wake: fast cursor drags nearby drones along with it
+              var wake = depth * depth * 2.4 * strength;
+              ax += pointer.vx * wake;
+              ay += pointer.vy * wake;
+            }
+
+            p.vx += ax * h;
+            p.vy += ay * h;
+            var vMag = Math.hypot(p.vx, p.vy);
+            if (vMag > 1500) { p.vx *= 1500 / vMag; p.vy *= 1500 / vMag; }
+            p.dx += p.vx * h;
+            p.dy += p.vy * h;
+            var dMag = Math.hypot(p.dx, p.dy);
+            var maxD = R * 1.7;
+            if (dMag > maxD) { p.dx *= maxD / dMag; p.dy *= maxD / dMag; }
+            // settle exactly home so idle frames cost nothing
+            if (strength === 0 && dMag < 0.05 && vMag < 2) {
+              p.dx = 0; p.dy = 0; p.vx = 0; p.vy = 0;
+            }
+          }
+        }
+      }
+
+      function renderDrone(ctx, scale, t, interactive) {
         var dims = droneDims();
         var W = dims.w * scale, H = dims.h * scale;
         var effT = droneEffT(t);
@@ -1404,6 +1506,18 @@
         var rows = clamp(Math.round(ph / cell), 20, 330);
         var data = sampleSource(cols, rows, t, pw / ph);
         var particles = getParticles(cols, rows);
+        // cursor physics runs on real time (not effT) so it still works
+        // while the show is paused; exports render clean, without the void
+        pointerRadius = clamp(pw / scale * 0.145, 82, 150);
+        if (interactive) {
+          var nowMs = performance.now();
+          var pdt = lastPhysicsAt ? clamp((nowMs - lastPhysicsAt) / 1000, 0, 0.05) : 0;
+          lastPhysicsAt = nowMs;
+          stepPointerPhysics(particles,
+            { x: padX / scale, y: padTop / scale, w: pw / scale, h: ph / scale }, pdt);
+        } else {
+          lastPhysicsAt = 0;
+        }
         var light = hexToRgb(S.lightColor), shadow = hexToRgb(S.shadowColor);
         var boostF = 1 + S.boost;
         var revealCount = D.style === "typewriter"
@@ -1488,6 +1602,15 @@
             }
           }
 
+          if (interactive && (p.dx !== 0 || p.dy !== 0)) {
+            x += p.dx * scale;
+            y += p.dy * scale;
+            // drones squeezed into the rim glow a touch bigger/brighter
+            var rim = clamp(Math.hypot(p.dx, p.dy) / (pointerRadius * 0.6), 0, 1);
+            sizeMul *= 1 + 0.30 * rim;
+            alphaMul *= 1 + 0.22 * rim;
+          }
+
           var alpha = clamp((0.30 + 0.70 * l) * alphaMul, 0, 1);
           var radius = Math.max(0.7 * scale, cell * 0.35 * (0.55 + 0.72 * l) * p.jitter * sizeMul);
           if (l > 0.72) {
@@ -1553,8 +1676,8 @@
         return "";
       }
 
-      function renderAny(ctx, scale, t) {
-        return D.mode === "drone" ? renderDrone(ctx, scale, t) : renderFrame(ctx, scale, t);
+      function renderAny(ctx, scale, t, interactive) {
+        return D.mode === "drone" ? renderDrone(ctx, scale, t, interactive) : renderFrame(ctx, scale, t);
       }
 
       /* ---------------- display loop ---------------- */
@@ -1570,7 +1693,7 @@
         var bw = Math.round(dims.w * dpr), bh = Math.round(dims.h * dpr);
         if (stage.width !== bw || stage.height !== bh) { stage.width = bw; stage.height = bh; }
         var t0 = performance.now();
-        lastText = renderAny(stageCtx, dpr, nowSec());
+        lastText = renderAny(stageCtx, dpr, nowSec(), true);
         frameCost = frameCost * 0.85 + (performance.now() - t0) * 0.15;
       }
 
@@ -1704,6 +1827,7 @@
       $("resetBtn").addEventListener("click", function () {
         S = defaultSettings();
         D = defaultDrone();
+        clearDisplacement();
         document.body.classList.remove("ui-hidden");
         syncUI();
         syncDroneUI();
@@ -1724,6 +1848,8 @@
         $("captionInput").value = D.caption;
         $("pauseBtn").textContent = D.paused ? "Resume" : "Pause";
         preview.style.background = D.mode === "drone" ? "#04060f" : S.bgColor;
+        preview.classList.toggle("drone-live", D.mode === "drone");
+        if (D.mode !== "drone") { pointer.active = false; pointer.strength = 0; }
       }
       function setMode(mode) {
         if (D.mode === mode) { if (mode === "drone") replaySwarm(); return; }
@@ -1731,7 +1857,7 @@
         syncDroneUI();
         replaySwarm();
         showStatus(mode === "drone"
-          ? "Drone mode — watch the swarm form the portrait."
+          ? "Drone mode — move your cursor (or finger) over the portrait to scatter the swarm."
           : "ASCII mode.");
       }
       function setPaused(paused) {
@@ -1792,6 +1918,59 @@
         ev.preventDefault();
         toggleUi();
       });
+
+      /* ---- cursor / touch scattering over the drone portrait ---- */
+      function pointerToLogical(ev) {
+        var rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        var dims = droneDims();
+        return {
+          x: (ev.clientX - rect.left) / rect.width * dims.w,
+          y: (ev.clientY - rect.top) / rect.height * dims.h
+        };
+      }
+      function trackPointer(ev) {
+        if (D.mode !== "drone") return;
+        if (ev.target && ev.target.closest && ev.target.closest("button")) return;
+        var pos = pointerToLogical(ev);
+        if (!pos) return;
+        var now = performance.now();
+        if (pointer.active && pointer.lastT && now > pointer.lastT) {
+          var dt = (now - pointer.lastT) / 1000;
+          if (dt < 0.25) {
+            pointer.vx = pointer.vx * 0.55 + ((pos.x - pointer.lastX) / dt) * 0.45;
+            pointer.vy = pointer.vy * 0.55 + ((pos.y - pointer.lastY) / dt) * 0.45;
+          }
+        }
+        pointer.x = pos.x; pointer.y = pos.y;
+        pointer.lastX = pos.x; pointer.lastY = pos.y;
+        pointer.lastT = now;
+        pointer.lastMoveAt = now;
+        pointer.active = true;
+      }
+      preview.addEventListener("pointermove", function (ev) {
+        // touch drags scatter instead of scrolling; mouse hover just moves
+        if (ev.pointerType === "touch" && D.mode === "drone") ev.preventDefault();
+        trackPointer(ev);
+      }, { passive: false });
+      preview.addEventListener("pointerdown", function (ev) {
+        if (ev.pointerType === "touch" && D.mode === "drone" &&
+            !(ev.target && ev.target.closest && ev.target.closest("button"))) {
+          ev.preventDefault();
+        }
+        trackPointer(ev);
+        // a tap should scatter instantly, not wait for strength to ramp
+        if (D.mode === "drone") pointer.strength = Math.max(pointer.strength, 0.9);
+      }, { passive: false });
+      function releasePointer(ev) {
+        if (ev.pointerType === "touch" || ev.type === "pointerleave" || ev.type === "pointercancel") {
+          pointer.active = false;
+          pointer.vx = 0; pointer.vy = 0;
+        }
+      }
+      preview.addEventListener("pointerup", releasePointer);
+      preview.addEventListener("pointercancel", releasePointer);
+      preview.addEventListener("pointerleave", releasePointer);
 
       /* ---------------- header actions ---------------- */
       $("openBtn").addEventListener("click", function () { fileInput.click(); });
@@ -2155,6 +2334,15 @@
         encodeGIF: encodeGIF,
         quantize: quantize,
         getDims: getDims,
+        pointer: function () { return pointer; },
+        maxDisplacement: function () {
+          var m = 0, list = particleCache.list;
+          for (var i = 0; i < list.length; i++) {
+            var d = Math.hypot(list[i].dx, list[i].dy);
+            if (d > m) m = d;
+          }
+          return m;
+        },
         sourceType: function () { return source.type; }
       };
     })();
